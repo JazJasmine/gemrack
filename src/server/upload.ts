@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import Busboy from 'busboy';
+import sharp from 'sharp';
 import { NAS_ROOT, THUMBS_DIR, TMP_DIR } from './config';
 import { NextRequest } from 'next/server';
 import { complete, create, fail, update } from './jobs';
@@ -15,6 +16,8 @@ export const parseMultiData = async (req: NextRequest) => {
 
   const fields: Record<string, string> = { id };
   const bb = Busboy({ headers: Object.fromEntries(req.headers.entries()) });
+
+  let thumbConversion: Promise<sharp.OutputInfo> | undefined;
 
   const uploadPromise = new Promise<void>((resolve, reject) => {
     bb.on('field', (name, val) => {
@@ -31,11 +34,16 @@ export const parseMultiData = async (req: NextRequest) => {
         file.pipe(ws);
         ws.on('error', reject);
       } else if (name === 'thumb') {
-        // keep extension if provided
-        fields.thumbPath = path.join(THUMBS_DIR, `${id}${ext || '.png'}`);
-        const ws = fs.createWriteStream(fields.thumbPath);
-        file.pipe(ws);
-        ws.on('error', reject);
+        fields.thumbPath = path.join(THUMBS_DIR, `${id}.webp`);
+        const chunks: Buffer[] = [];
+        file.on('data', (chunk) => chunks.push(chunk));
+        file.on('end', () => {
+          const buf = Buffer.concat(chunks);
+          thumbConversion = sharp(buf)
+            .webp({ quality: 80 })
+            .toFile(fields.thumbPath);
+        });
+        file.on('error', reject);
       } else {
         // discard unknown file fields
         file.resume();
@@ -53,6 +61,7 @@ export const parseMultiData = async (req: NextRequest) => {
 
   try {
     await uploadPromise;
+    if (thumbConversion) await thumbConversion;
   } catch (e: any) {
     fail(id, `Upload failed: ${e?.message ?? e}`);
     return fields;
